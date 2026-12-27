@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/racso/poof/config"
+	"github.com/racso/poof/defaults"
 	"github.com/racso/poof/store"
 	"github.com/racso/poof/version"
 )
@@ -381,6 +382,17 @@ func (s *Server) authorizeOIDC(token string, p *store.Project) error {
 	}
 	if !strings.EqualFold(claims.Repository, p.Repo) {
 		return fmt.Errorf("token is for repository %s, project deploys from %s", claims.Repository, p.Repo)
+	}
+	// Only the configured branch deploys. Without this, any workflow pushed to
+	// any branch of the repository could deploy. The workflow file is not
+	// pinned on purpose: it may be a custom pipeline, and whoever can write
+	// workflows can edit the named file anyway.
+	branch := p.Branch
+	if branch == "" {
+		branch = defaults.Branch
+	}
+	if want := "refs/heads/" + branch; claims.Ref != want {
+		return fmt.Errorf("token is for ref %q, project deploys only from %s", claims.Ref, want)
 	}
 	pinKey := "oidc-repository-id:" + strings.ToLower(p.Repo)
 	pinned, _ := s.store.GetSetting(pinKey)

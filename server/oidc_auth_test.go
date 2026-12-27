@@ -46,8 +46,14 @@ func newFakeGitHub(t *testing.T, srv *server.Server) *fakeGitHub {
 	return g
 }
 
-// token returns a valid token for repo, with repository_id repoID.
+// token returns a valid token for repo, with repository_id repoID, issued
+// to a run on refs/heads/main.
 func (g *fakeGitHub) token(t *testing.T, repo, repoID string) string {
+	return g.tokenRef(t, repo, repoID, "refs/heads/main")
+}
+
+// tokenRef is token with an explicit ref claim.
+func (g *fakeGitHub) tokenRef(t *testing.T, repo, repoID, ref string) string {
 	t.Helper()
 	header, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "gh"})
 	claims, _ := json.Marshal(map[string]interface{}{
@@ -56,6 +62,7 @@ func (g *fakeGitHub) token(t *testing.T, repo, repoID string) string {
 		"exp":           time.Now().Add(5 * time.Minute).Unix(),
 		"repository":    repo,
 		"repository_id": repoID,
+		"ref":           ref,
 		"run_id":        "1",
 		"actor":         "ci",
 	})
@@ -101,6 +108,36 @@ func TestDeployRejectsOIDCTokenForOtherRepo(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "racso/other") {
 		t.Errorf("error should name the offending repository: %s", rr.Body.String())
+	}
+}
+
+func TestDeployRejectsOIDCTokenFromOtherBranch(t *testing.T) {
+	srv, gh := newOIDCProject(t)
+	for _, ref := range []string{"refs/heads/side", "refs/tags/v1", "refs/pull/3/merge", "refs/heads/main-x", ""} {
+		rr := do(t, srv, "POST", "/projects/demo/deploy",
+			map[string]interface{}{"image": "img:v2"}, gh.tokenRef(t, "racso/demo", "42", ref))
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("ref %q: expected 401, got %d: %s", ref, rr.Code, rr.Body.String())
+		}
+		if !strings.Contains(rr.Body.String(), "refs/heads/main") {
+			t.Errorf("ref %q: error should name the allowed branch: %s", ref, rr.Body.String())
+		}
+	}
+}
+
+func TestDeployOIDCFollowsConfiguredBranch(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	if err := st.CreateProject(store.Project{Name: "demo-dev", Domain: "demo-dev.rac.so", Image: "img:v1", Repo: "racso/demo", Branch: "dev", Port: 8080}); err != nil {
+		t.Fatal(err)
+	}
+	gh := newFakeGitHub(t, srv)
+	if rr := do(t, srv, "POST", "/projects/demo-dev/deploy",
+		map[string]interface{}{"image": "img:v2"}, gh.tokenRef(t, "racso/demo", "42", "refs/heads/main")); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("main must not deploy a project on dev, got %d", rr.Code)
+	}
+	if rr := do(t, srv, "POST", "/projects/demo-dev/deploy",
+		map[string]interface{}{"image": "img:v2"}, gh.tokenRef(t, "racso/demo", "42", "refs/heads/dev")); rr.Code == http.StatusUnauthorized {
+		t.Fatalf("dev should deploy: %s", rr.Body.String())
 	}
 }
 

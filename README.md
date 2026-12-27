@@ -248,7 +248,7 @@ poof configure myapp --ci no        # stop managing CI for this project
 
 ### How a deploy authenticates
 
-The generated workflow stores no secret. At deploy time the job asks GitHub for an OIDC token (a short-lived JWT naming the repository, audience = the server's `public_url`) and sends it as the bearer token; the server verifies the signature against GitHub's published keys and checks that the repository matches the project. The job's own `GITHUB_TOKEN` travels in the `X-Poof-Registry-Token` header so the server can pull the freshly pushed image; it is used for that one pull, never stored, and GitHub revokes it when the job ends. Restarts and rollbacks use images already on disk.
+The generated workflow stores no secret. At deploy time the job asks GitHub for an OIDC token (a short-lived JWT naming the repository, audience = the server's `public_url`) and sends it as the bearer token; the server verifies the signature against GitHub's published keys and checks that the repository matches the project and that the run is on the project's configured branch (a workflow on any other branch, a tag or a pull request is refused). The job's own `GITHUB_TOKEN` travels in the `X-Poof-Registry-Token` header so the server can pull the freshly pushed image; it is used for that one pull, never stored, and GitHub revokes it when the job ends. Restarts and rollbacks use images already on disk.
 
 A manual `poof deploy` therefore pulls anonymously, which is fine for a public image or one still on the host. For a private image that is gone from the host, `poof deploy <name> --image <ref> --dispatch` runs the workflow with that tag: the job pulls it with its own token and the server never needs a registry credential.
 
