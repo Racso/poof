@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -148,82 +149,91 @@ func New(cfg *config.ServerConfig, st *store.Store, container ContainerManager, 
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Project management (requires global API token)
-	mux.HandleFunc("GET /projects", s.auth(s.listProjects))
-	mux.HandleFunc("POST /projects", s.auth(s.createProject))
-	mux.HandleFunc("GET /projects/{name}", s.auth(s.getProject))
-	mux.HandleFunc("PATCH /projects/{name}", s.auth(s.updateProject))
-	mux.HandleFunc("DELETE /projects/{name}", s.auth(s.deleteProject))
-	mux.HandleFunc("POST /projects/{name}/clone", s.auth(s.cloneProject))
+	// Every route goes through authz with the minimum level it needs:
+	// observe (read-only, one project), change (effects stay inside one
+	// project) or admin (the global API token). Anything new defaults to
+	// admin by being written that way here; there is no unguarded route.
+	// Project management
+	mux.HandleFunc("GET /projects", s.authz(levelObserve, s.listProjects))
+	mux.HandleFunc("POST /projects", s.authz(levelAdmin, s.createProject))
+	mux.HandleFunc("GET /projects/{name}", s.authz(levelObserve, s.getProject))
+	mux.HandleFunc("PATCH /projects/{name}", s.authz(levelChange, s.updateProject))
+	mux.HandleFunc("DELETE /projects/{name}", s.authz(levelAdmin, s.deleteProject))
+	mux.HandleFunc("POST /projects/{name}/clone", s.authz(levelAdmin, s.cloneProject))
 
 	// Deploy & rollback — accept both global token AND per-project token
 	// so the GH Action can call /projects/:name/deploy with its per-project token.
 	mux.HandleFunc("POST /projects/{name}/deploy", s.authFlex(s.deployProject))
 	mux.HandleFunc("POST /projects/{name}/deploy/static", s.authFlex(s.deployStaticProject))
-	mux.HandleFunc("POST /projects/{name}/rollback", s.auth(s.rollbackProject))
-	mux.HandleFunc("POST /projects/{name}/refresh", s.auth(s.refreshProject))
-	mux.HandleFunc("GET /projects/{name}/ci", s.auth(s.getProjectCI))
+	mux.HandleFunc("POST /projects/{name}/rollback", s.authz(levelChange, s.rollbackProject))
+	mux.HandleFunc("POST /projects/{name}/refresh", s.authz(levelChange, s.refreshProject))
+	mux.HandleFunc("GET /projects/{name}/ci", s.authz(levelObserve, s.getProjectCI))
 
 	// Pause & resume (offline/online without touching the registration)
-	mux.HandleFunc("POST /projects/{name}/pause", s.auth(s.pauseProject))
-	mux.HandleFunc("POST /projects/{name}/resume", s.auth(s.resumeProject))
-	mux.HandleFunc("POST /projects/{name}/snapshot", s.auth(s.snapshotProject))
+	mux.HandleFunc("POST /projects/{name}/pause", s.authz(levelChange, s.pauseProject))
+	mux.HandleFunc("POST /projects/{name}/resume", s.authz(levelChange, s.resumeProject))
+	mux.HandleFunc("POST /projects/{name}/snapshot", s.authz(levelChange, s.snapshotProject))
 
 	// Logs
-	mux.HandleFunc("GET /projects/{name}/logs", s.auth(s.getLogs))
+	mux.HandleFunc("GET /projects/{name}/logs", s.authz(levelObserve, s.getLogs))
 
 	// Env vars
-	mux.HandleFunc("GET /projects/{name}/env", s.auth(s.getEnv))
-	mux.HandleFunc("PUT /projects/{name}/env", s.auth(s.setEnv))
-	mux.HandleFunc("DELETE /projects/{name}/env/{key}", s.auth(s.unsetEnv))
-	mux.HandleFunc("POST /projects/{name}/env/copy-to/{target}", s.auth(s.copyEnv))
+	mux.HandleFunc("GET /projects/{name}/env", s.authz(levelObserve, s.getEnv))
+	mux.HandleFunc("PUT /projects/{name}/env", s.authz(levelChange, s.setEnv))
+	mux.HandleFunc("DELETE /projects/{name}/env/{key}", s.authz(levelChange, s.unsetEnv))
+	mux.HandleFunc("POST /projects/{name}/env/copy-to/{target}", s.authz(levelChange, s.copyEnv))
 
 	// Volumes
-	mux.HandleFunc("GET /projects/{name}/volumes", s.auth(s.listVolumes))
-	mux.HandleFunc("POST /projects/{name}/volumes", s.auth(s.addVolume))
-	mux.HandleFunc("GET /projects/{name}/volumes/{id}", s.auth(s.getVolume))
-	mux.HandleFunc("DELETE /projects/{name}/volumes/{id}", s.auth(s.removeVolume))
+	mux.HandleFunc("GET /projects/{name}/volumes", s.authz(levelObserve, s.listVolumes))
+	mux.HandleFunc("POST /projects/{name}/volumes", s.authz(levelChange, s.addVolume))
+	mux.HandleFunc("GET /projects/{name}/volumes/{id}", s.authz(levelObserve, s.getVolume))
+	mux.HandleFunc("DELETE /projects/{name}/volumes/{id}", s.authz(levelChange, s.removeVolume))
 
 	// Networks (Poof-managed Docker networks + per-project attachments)
-	mux.HandleFunc("GET /networks", s.auth(s.listNetworks))
-	mux.HandleFunc("POST /networks", s.auth(s.createNetwork))
-	mux.HandleFunc("DELETE /networks/{name}", s.auth(s.deleteNetwork))
-	mux.HandleFunc("GET /networks/{name}/members", s.auth(s.listNetworkMembers))
-	mux.HandleFunc("POST /networks/{name}/members", s.auth(s.addNetworkMembers))
-	mux.HandleFunc("DELETE /networks/{name}/members", s.auth(s.removeNetworkMembers))
+	mux.HandleFunc("GET /networks", s.authz(levelAdmin, s.listNetworks))
+	mux.HandleFunc("POST /networks", s.authz(levelAdmin, s.createNetwork))
+	mux.HandleFunc("DELETE /networks/{name}", s.authz(levelAdmin, s.deleteNetwork))
+	mux.HandleFunc("GET /networks/{name}/members", s.authz(levelAdmin, s.listNetworkMembers))
+	mux.HandleFunc("POST /networks/{name}/members", s.authz(levelAdmin, s.addNetworkMembers))
+	mux.HandleFunc("DELETE /networks/{name}/members", s.authz(levelAdmin, s.removeNetworkMembers))
 	// Read-only view: which networks is this project attached to?
-	mux.HandleFunc("GET /projects/{name}/networks", s.auth(s.listProjectNetworks))
+	mux.HandleFunc("GET /projects/{name}/networks", s.authz(levelObserve, s.listProjectNetworks))
 
 	// Caddy snippets (per-project custom Caddy directives)
-	mux.HandleFunc("GET /caddy/snippets", s.auth(s.listCaddySnippets))
-	mux.HandleFunc("GET /projects/{name}/caddy", s.auth(s.getCaddySnippet))
-	mux.HandleFunc("PUT /projects/{name}/caddy", s.auth(s.setCaddySnippet))
-	mux.HandleFunc("DELETE /projects/{name}/caddy", s.auth(s.deleteCaddySnippet))
+	mux.HandleFunc("GET /caddy/snippets", s.authz(levelAdmin, s.listCaddySnippets))
+	mux.HandleFunc("GET /projects/{name}/caddy", s.authz(levelObserve, s.getCaddySnippet))
+	mux.HandleFunc("PUT /projects/{name}/caddy", s.authz(levelAdmin, s.setCaddySnippet))
+	mux.HandleFunc("DELETE /projects/{name}/caddy", s.authz(levelAdmin, s.deleteCaddySnippet))
 
 	// Redirects
-	mux.HandleFunc("GET /redirects", s.auth(s.listRedirects))
-	mux.HandleFunc("POST /redirects", s.auth(s.createRedirect))
-	mux.HandleFunc("DELETE /redirects/{id}", s.auth(s.deleteRedirect))
+	mux.HandleFunc("GET /redirects", s.authz(levelAdmin, s.listRedirects))
+	mux.HandleFunc("POST /redirects", s.authz(levelAdmin, s.createRedirect))
+	mux.HandleFunc("DELETE /redirects/{id}", s.authz(levelAdmin, s.deleteRedirect))
 
 	// Wildcard certificates
-	mux.HandleFunc("GET /wildcard-certificates", s.auth(s.listWildcardCertificates))
-	mux.HandleFunc("POST /wildcard-certificates", s.auth(s.createWildcardCertificate))
-	mux.HandleFunc("DELETE /wildcard-certificates/{zone}", s.auth(s.deleteWildcardCertificate))
+	mux.HandleFunc("GET /wildcard-certificates", s.authz(levelAdmin, s.listWildcardCertificates))
+	mux.HandleFunc("POST /wildcard-certificates", s.authz(levelAdmin, s.createWildcardCertificate))
+	mux.HandleFunc("DELETE /wildcard-certificates/{zone}", s.authz(levelAdmin, s.deleteWildcardCertificate))
 
 	// Server settings
-	mux.HandleFunc("GET /config", s.auth(s.getConfig))
-	mux.HandleFunc("PATCH /config/{key}", s.auth(s.setConfig))
-	mux.HandleFunc("DELETE /config/{key}", s.auth(s.unsetConfig))
+	mux.HandleFunc("GET /config", s.authz(levelAdmin, s.getConfig))
+	mux.HandleFunc("PATCH /config/{key}", s.authz(levelAdmin, s.setConfig))
+	mux.HandleFunc("DELETE /config/{key}", s.authz(levelAdmin, s.unsetConfig))
 
 	// Garbage collection
-	mux.HandleFunc("POST /gc", s.auth(s.triggerGC))
-	mux.HandleFunc("GET /gc/status", s.auth(s.gcStatus))
-	mux.HandleFunc("PUT /gc/config", s.auth(s.setGCConfig))
+	mux.HandleFunc("POST /gc", s.authz(levelAdmin, s.triggerGC))
+	mux.HandleFunc("GET /gc/status", s.authz(levelAdmin, s.gcStatus))
+	mux.HandleFunc("PUT /gc/config", s.authz(levelAdmin, s.setGCConfig))
+
+	// Per-project API tokens (Admin only)
+	mux.HandleFunc("POST /tokens", s.authz(levelAdmin, s.createToken))
+	mux.HandleFunc("GET /tokens", s.authz(levelAdmin, s.listTokens))
+	mux.HandleFunc("DELETE /tokens/{id}", s.authz(levelAdmin, s.revokeToken))
 
 	// Server logs, version, and self-update
-	mux.HandleFunc("GET /logs/server", s.auth(s.getServerLogs))
-	mux.HandleFunc("GET /version", s.auth(s.getVersion))
-	mux.HandleFunc("POST /update", s.auth(s.updateServer))
+	mux.HandleFunc("GET /logs/server", s.authz(levelAdmin, s.getServerLogs))
+	mux.HandleFunc("GET /version", s.authz(levelObserve, s.getVersion))
+	mux.HandleFunc("POST /update", s.authz(levelAdmin, s.updateServer))
 
 	return mux
 }
@@ -330,24 +340,14 @@ func (s *Server) Run() error {
 	return http.ListenAndServe(addr, s.requestLogger(s.handler()))
 }
 
-// auth middleware: requires the global API token.
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.validGlobalToken(r) {
-			jsonError(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next(w, r)
-	}
-}
-
-// authFlex middleware: accepts the global token or a GitHub Actions OIDC token
-// for the project's repository. Used for /deploy so a workflow can call it
-// without holding any Poof secret.
+// authFlex middleware: accepts the global token, a Change token for the
+// project, or a GitHub Actions OIDC token for the project's repository. Used
+// for /deploy so a workflow can call it without holding any Poof secret.
 func (s *Server) authFlex(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.validGlobalToken(r) {
-			next(w, r)
+		token := bearerToken(r)
+		if strings.HasPrefix(token, tokenPrefix) || s.validGlobalToken(r) {
+			s.authz(levelChange, next)(w, r)
 			return
 		}
 		name := r.PathValue("name")
@@ -358,9 +358,8 @@ func (s *Server) authFlex(next http.HandlerFunc) http.HandlerFunc {
 		}
 		// A GitHub Actions OIDC token proves the calling repository without
 		// any shared secret.
-		token := bearerToken(r)
 		if oidcIssuerOf(token) != s.oidc.issuer {
-			jsonError(w, "unauthorized: send the API token or a GitHub Actions OIDC token (per-repo POOF_TOKEN secrets were retired in v0.42)", http.StatusUnauthorized)
+			jsonError(w, "unauthorized: send the API token, a project token or a GitHub Actions OIDC token (per-repo POOF_TOKEN secrets were retired in v0.42)", http.StatusUnauthorized)
 			return
 		}
 		if err := s.authorizeOIDC(token, p); err != nil {
@@ -409,9 +408,8 @@ func (s *Server) authorizeOIDC(token string, p *store.Project) error {
 }
 
 func (s *Server) validGlobalToken(r *http.Request) bool {
-	// Resolve the expected token: toml takes precedence, then DB, then bootstrap.
 	token := bearerToken(r)
-	return token != "" && token == s.cfg.Token
+	return token != "" && s.cfg.Token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.Token)) == 1
 }
 
 func bearerToken(r *http.Request) string {

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -150,7 +151,12 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		Running bool `json:"running"`
 	}
 	var result []projectStatus
+	pr := principalOf(r)
 	for _, p := range projects {
+		// A project token sees only its own project.
+		if pr != nil && !pr.covers(p.Name) {
+			continue
+		}
 		result = append(result, projectStatus{p, s.projectRunning(p)})
 	}
 	jsonOK(w, result)
@@ -381,6 +387,14 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		jsonError(w, "invalid request body", http.StatusBadRequest)
 		return
+	}
+
+	// A project token may not change what reaches outside the project.
+	if pr := principalOf(r); pr != nil && pr.level < levelAdmin {
+		if bad := forbiddenPatchFields(patch); len(bad) > 0 {
+			jsonError(w, fmt.Sprintf("forbidden: changing %s requires admin level (this token has %s level)", strings.Join(bad, ", "), pr.level), http.StatusForbidden)
+			return
+		}
 	}
 
 	// Where the workflow lived before this change, so a move of repo or
@@ -1548,10 +1562,28 @@ func (s *Server) addVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hostPath, containerPath, managed := parseMount(name, req.Mount)
+	hostPath, containerPath, managed := parseMount(s.cfg.DataDir, name, req.Mount)
 	if containerPath == "" || !strings.HasPrefix(containerPath, "/") {
 		jsonError(w, "container path must be an absolute path", http.StatusBadRequest)
 		return
+	}
+	if managed {
+		// A ".." in the container path must not walk out of the project's dir.
+		if !pathInside(filepath.Join(s.cfg.DataDir, name), hostPath) {
+			jsonError(w, "container path must stay inside the project's data directory", http.StatusBadRequest)
+			return
+		}
+	} else {
+		// An explicit host path hands the container part of the host: Admin
+		// only, and only inside the data dir, for everyone.
+		if pr := principalOf(r); pr != nil && pr.level < levelAdmin {
+			jsonError(w, "forbidden: mounting an explicit host path requires admin level (a Poof-managed volume, /container/path, is allowed)", http.StatusForbidden)
+			return
+		}
+		if !pathInside(s.cfg.DataDir, hostPath) {
+			jsonError(w, fmt.Sprintf("host path must be strictly inside the data directory %s (no /, docker socket, .. escapes or the directory itself)", s.cfg.DataDir), http.StatusBadRequest)
+			return
+		}
 	}
 
 	if managed {
@@ -1601,6 +1633,13 @@ func (s *Server) removeVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !vol.Managed {
+		if pr := principalOf(r); pr != nil && pr.level < levelAdmin {
+			jsonError(w, "forbidden: removing an explicit host-path volume requires admin level", http.StatusForbidden)
+			return
+		}
+	}
+
 	found, err := s.store.DeleteVolume(id)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -1629,14 +1668,14 @@ func (s *Server) removeVolume(w http.ResponseWriter, r *http.Request) {
 
 // parseMount splits a mount spec into host path, container path, and managed flag.
 // If only a container path is given (no ":"), the host path is auto-assigned under
-// /var/lib/poof/<project>/ and managed is true.
-func parseMount(project, mount string) (hostPath, containerPath string, managed bool) {
+// <dataDir>/<project>/ and managed is true.
+func parseMount(dataDir, project, mount string) (hostPath, containerPath string, managed bool) {
 	if idx := strings.Index(mount, ":"); idx >= 0 {
 		return mount[:idx], mount[idx+1:], false
 	}
 	containerPath = mount
 	rel := strings.TrimPrefix(containerPath, "/")
-	hostPath = "/var/lib/poof/" + project + "/" + rel
+	hostPath = filepath.Join(dataDir, project, rel)
 	return hostPath, containerPath, true
 }
 

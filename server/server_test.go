@@ -1612,14 +1612,15 @@ func TestAddVolumeManagedParsing(t *testing.T) {
 	// which requires root. We test the parseMount logic via the explicit-path
 	// test above. Here we just verify the request is accepted and the managed
 	// flag is set when the host directory already exists.
-	srv, st, _ := newTestServer(t)
+	srv, st, mocks := newTestServer(t)
 	st.CreateProject(store.Project{
 		Name: "web", Domain: "web.rac.so", Image: "img",
 		Repo: "racso/web", Branch: "main", Port: 80,
 	})
 
-	// Use a temp dir that exists so MkdirAll succeeds.
-	dir := t.TempDir()
+	// An existing directory under the data dir (explicit host paths must live there).
+	dir := filepath.Join(mocks.dataDir, "shared")
+	os.MkdirAll(dir, 0755)
 	rr := do(t, srv, "POST", "/projects/web/volumes",
 		map[string]string{"mount": dir + ":/container/data"}, globalToken)
 	if rr.Code != http.StatusCreated {
@@ -1637,21 +1638,21 @@ func TestAddVolumeManagedParsing(t *testing.T) {
 }
 
 func TestAddVolumeExplicitHostPath(t *testing.T) {
-	srv, st, _ := newTestServer(t)
+	srv, st, mocks := newTestServer(t)
 	st.CreateProject(store.Project{
 		Name: "web", Domain: "web.rac.so", Image: "img",
 		Repo: "racso/web", Branch: "main", Port: 80,
 	})
 
 	rr := do(t, srv, "POST", "/projects/web/volumes",
-		map[string]string{"mount": "/host/data:/container/data"}, globalToken)
+		map[string]string{"mount": mocks.dataDir + "/host/data:/container/data"}, globalToken)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("add volume: %d — %s", rr.Code, rr.Body.String())
 	}
 
 	var vol map[string]interface{}
 	decode(t, rr, &vol)
-	if vol["host_path"] != "/host/data" {
+	if vol["host_path"] != mocks.dataDir+"/host/data" {
 		t.Errorf("host_path: got %q", vol["host_path"])
 	}
 	if vol["container_path"] != "/container/data" {
@@ -1715,7 +1716,7 @@ func TestAddVolumeRejectsNonexistentProject(t *testing.T) {
 }
 
 func TestGetVolume(t *testing.T) {
-	srv, st, _ := newTestServer(t)
+	srv, st, mocks := newTestServer(t)
 	st.CreateProject(store.Project{
 		Name: "web", Domain: "web.rac.so", Image: "img",
 		Repo: "racso/web", Branch: "main", Port: 80,
@@ -1723,7 +1724,7 @@ func TestGetVolume(t *testing.T) {
 
 	// Add a volume first (explicit host path to avoid mkdir issues).
 	rr := do(t, srv, "POST", "/projects/web/volumes",
-		map[string]string{"mount": "/host/data:/container/data"}, globalToken)
+		map[string]string{"mount": mocks.dataDir + "/host/data:/container/data"}, globalToken)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("add: %d — %s", rr.Code, rr.Body.String())
 	}
@@ -1762,7 +1763,7 @@ func TestGetVolumeInvalidID(t *testing.T) {
 }
 
 func TestRemoveVolume(t *testing.T) {
-	srv, st, _ := newTestServer(t)
+	srv, st, mocks := newTestServer(t)
 	st.CreateProject(store.Project{
 		Name: "web", Domain: "web.rac.so", Image: "img",
 		Repo: "racso/web", Branch: "main", Port: 80,
@@ -1770,7 +1771,7 @@ func TestRemoveVolume(t *testing.T) {
 
 	// Add then remove.
 	rr := do(t, srv, "POST", "/projects/web/volumes",
-		map[string]string{"mount": "/host/x:/container/x"}, globalToken)
+		map[string]string{"mount": mocks.dataDir + "/host/x:/container/x"}, globalToken)
 	var created map[string]interface{}
 	decode(t, rr, &created)
 	id := fmt.Sprintf("%.0f", created["id"].(float64))
@@ -1803,16 +1804,16 @@ func TestRemoveVolumeNotFound(t *testing.T) {
 }
 
 func TestListVolumesAfterAdd(t *testing.T) {
-	srv, st, _ := newTestServer(t)
+	srv, st, mocks := newTestServer(t)
 	st.CreateProject(store.Project{
 		Name: "web", Domain: "web.rac.so", Image: "img",
 		Repo: "racso/web", Branch: "main", Port: 80,
 	})
 
 	do(t, srv, "POST", "/projects/web/volumes",
-		map[string]string{"mount": "/host/a:/container/a"}, globalToken)
+		map[string]string{"mount": mocks.dataDir + "/host/a:/container/a"}, globalToken)
 	do(t, srv, "POST", "/projects/web/volumes",
-		map[string]string{"mount": "/host/b:/container/b"}, globalToken)
+		map[string]string{"mount": mocks.dataDir + "/host/b:/container/b"}, globalToken)
 
 	rr := do(t, srv, "GET", "/projects/web/volumes", nil, globalToken)
 	if rr.Code != http.StatusOK {
@@ -3008,7 +3009,7 @@ func TestRemoveExternalProjectLeavesContainerAlone(t *testing.T) {
 // --- Volume scoping (IDs are global; the {name} segment must be enforced) ---
 
 func TestVolumeOperationsAreScopedToProject(t *testing.T) {
-	srv, st, _ := newTestServer(t)
+	srv, st, mocks := newTestServer(t)
 	for _, n := range []string{"alpha", "beta"} {
 		st.CreateProject(store.Project{
 			Name: n, Domain: n + ".rac.so", Image: "img",
@@ -3017,7 +3018,7 @@ func TestVolumeOperationsAreScopedToProject(t *testing.T) {
 	}
 
 	rr := do(t, srv, "POST", "/projects/beta/volumes",
-		map[string]string{"mount": "/host/beta:/container/data"}, globalToken)
+		map[string]string{"mount": mocks.dataDir + "/host/beta:/container/data"}, globalToken)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("add: %d — %s", rr.Code, rr.Body.String())
 	}
