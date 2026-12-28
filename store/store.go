@@ -233,6 +233,16 @@ func (s *Store) migrate() error {
 			FOREIGN KEY (project) REFERENCES projects(name) ON DELETE CASCADE
 		);
 
+		CREATE TABLE IF NOT EXISTS api_tokens (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			project      TEXT NOT NULL,
+			level        TEXT NOT NULL,
+			name         TEXT NOT NULL DEFAULT '',
+			token_hash   TEXT NOT NULL UNIQUE,
+			created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+			last_used_at DATETIME
+		);
+
 		CREATE TABLE IF NOT EXISTS wildcard_certificates (
 			zone         TEXT PRIMARY KEY,
 			dns_provider TEXT NOT NULL,
@@ -501,6 +511,10 @@ func (s *Store) SetProjectPaused(name string, paused bool) error {
 }
 
 func (s *Store) DeleteProject(name string) error {
+	// Tokens are scoped to the project and die with it.
+	if _, err := s.db.Exec(`DELETE FROM api_tokens WHERE project = ?`, name); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM projects WHERE name = ?`, name)
 	return err
 }
