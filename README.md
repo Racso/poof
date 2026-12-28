@@ -170,6 +170,10 @@ poof server-logs                     show the Poof! server's own logs
 poof snapshot <name>                 preserve a project's container for forensics
 poof spell proxy <source> <target>   install a Caddy reverse_proxy on a project (see Spells)
 poof status <name>                   project details + last deployment
+poof token create <name> --level observe|change [--name <label>]
+                                     create a per-project API token (shown once)
+poof token list [name]               list project tokens (never the secrets)
+poof token revoke <id>               revoke a project token
 poof troubleshoot                    diagnose server connectivity issues
 poof update both [version]           update server first, then local CLI
 poof update local [version]          update the local CLI binary (latest or pinned)
@@ -360,7 +364,7 @@ Persistent volume mounts survive container recreations and redeployments.
 
 ```sh
 poof volume add myapp /app/data                    # managed mount
-poof volume add myapp /mnt/uploads:/app/uploads    # explicit mount
+poof volume add myapp /var/lib/poof/uploads:/app/uploads    # explicit mount (admin token)
 poof volume list myapp
 poof volume remove myapp <id>
 poof deploy myapp   # redeploy to apply changes
@@ -368,7 +372,27 @@ poof deploy myapp   # redeploy to apply changes
 
 **Managed mounts** — only a container path is given. Poof! creates and owns the host directory at `/var/lib/poof/<project>/<container-path>`. When removing a managed volume, you will be asked whether to delete the host data (`--data-delete` / `--data-keep` to skip the prompt).
 
-**Explicit mounts** — `host/path:container/path` format. You control the host directory; Poof! never touches it.
+**Explicit mounts** — `host/path:container/path` format. You control the host directory; Poof! never touches it. Only the global (admin) token may add or remove one, and the host path must be strictly inside the server's data directory (`/var/lib/poof`): `/`, the Docker socket, `..` escapes and the data directory itself are refused with a 400. Mounts that already exist are not re-checked.
+
+## Per-project tokens
+
+The global API token can do everything. For a teammate, a script or an agent that should only touch one project, create a project token:
+
+```sh
+poof token create myapp --level change --name deploy-bot   # printed once, store it
+poof token list [myapp]
+poof token revoke <id>
+```
+
+Tokens start with `poofp_`. Poof! stores only a SHA-256 hash, so a lost token cannot be recovered, only replaced. Removing a project deletes its tokens. Managing tokens needs the global token.
+
+| Level | Valid for | Can do |
+|---|---|---|
+| `observe` | its own project | read-only: status, CI plan, logs, env keys, volumes, networks, Caddy snippet, version; `poof list` shows only that project |
+| `change` | its own project | everything observe can, plus deploy (alongside GitHub OIDC), rollback, refresh, pause, resume, snapshot, set and unset env, `poof configure` (not `--domain`), managed volumes |
+| admin (global token) | everything | all of the above, plus add, remove and clone projects, domains, Caddy snippets, networks, redirects, wildcard certificates, `poof config`, GC, server logs, updates, tokens, explicit host-path volumes |
+
+A project token never works on another project (403), and `poof env copy` needs `change` on both projects, so in practice only the global token copies across projects. A request below the required level gets a 403 naming it. To use a project token, put it where the global one goes (`poof config set token -`, or `$POOF_TOKEN`).
 
 ## Container flags
 

@@ -44,6 +44,7 @@ Server entrypoints live in `cmd/server.go` and `cmd/install.go`. CLI entrypoints
 - **Redirect** — independent 301 from one domain to another.
 - **WildcardCertificate** (table `wildcard_certificates`): a zone (`rac.so`) plus the Caddy DNS provider module and the name of the env var, in the Caddy container, holding its API token. Its presence is the whole switch: every routed domain exactly one label below the zone is grouped under `*.<zone>`. No per-project flag, no opt-out.
 - **Deployment** — image tag, status, timestamp; powers rollback. Status lifecycle: `running` → `success`/`failed`; deploys made while the project is paused end at `staged` (created, never started) and are resolved to `success`/`failed` at resume. Rollback only considers `success` rows, so never-started images can't be rollback targets.
+- **APIToken** (table `api_tokens`, `store/tokens.go`): per-project token, `project`, `level` (`observe` | `change`), `name` (label), `token_hash` (SHA-256 hex, unique; the secret is never stored), `created_at`, `last_used_at`. Deleted with the project (`DeleteProject`). The global token is not a row; it stays in the server config.
 - **GC config** — one global policy (`keep`, `disabled`), stored in `settings`. No per-project overrides and no age-based rule; both were removed after production showed a single policy row in use.
 
 ## CLI surface (`poof --help`)
@@ -63,6 +64,9 @@ Deploy / observe:
 - `poof pause <name>` / `poof resume <name>` — take a project offline and back online. Pause: 503 on all routes (snippet withheld), container stopped without removal (`docker update --restart=no` + `docker stop` — the restart-policy flip prevents a daemon restart from reviving it). Registration untouched. Deploys while paused are **staged**: container created but not started (deploy path is always create+start; start is skipped when paused), deployment row recorded as `staged`. Resume: `--restart=always` + `docker start` (starts the staged container if one exists), clears flag, resolves the staged row to success/failed by the start outcome. A start failure does NOT re-pause — same semantics as pushing a broken image. `status`/`list` show `paused`.
 - `poof snapshot <name>` — forensic snapshot: `docker commit` to `poof-snapshot/<name>:<timestamp>` + logs + inspect dump under `<data_dir>/snapshots/` (0600 — inspect contains env secrets). Works on stopped containers; GC never touches snapshot images (separate repo name, never recorded as deployments). Flow: pause → snapshot → fix → resume. Refused for static projects.
 - `poof status <name>`, `poof list`, `poof logs <name> [-n N]`, `poof server-logs`, `poof troubleshoot`, `poof version`.
+
+Tokens (admin):
+- `poof token create <project> --level observe|change [--name <label>]` prints the `poofp_<64 hex>` token once; `poof token list [project]`; `poof token revoke <id>`. Endpoints `POST/GET /tokens`, `DELETE /tokens/{id}`.
 
 Config / env / volumes / redirects:
 - `poof config [set <key> [value] | unset <key>]` — local keys: `server` (poof.toml), `token` (encrypted credentials file, per profile; `-` reads stdin). Local credential keys (encrypted `credentials.json`, see *Client credentials*): `github-token`, `github-token-env`, `gh`, `passphrase`. Server keys: `domain`, `github-user`. `unset` clears a server key (`DELETE /config/{key}`). With `--profile` / `--profile-env` for multi-server setups.
@@ -91,6 +95,16 @@ Spells (`poof spell <name>`):
 Both spells refuse to overwrite an existing Caddy snippet — clear it with `poof caddy delete <name>` first. Reversal is `poof caddy delete <project>`.
 
 Global flags: `--profile <name>`, `--profile-env`.
+
+## Authorization levels (`server/tokens.go`)
+
+Card #1151 item 3, decided 2026-12-28. Every route in `handler()` is wrapped in `s.authz(level, h)`; there is no unguarded route, and a new one is Admin unless written otherwise. `resolve` turns the bearer into a principal: the global token (constant-time compare) is **Admin**; a `poofp_` token is looked up by SHA-256 and gives its project plus **Change** or **Observe** (never Admin); anything else is 401. Insufficient level, or a `{name}`/`{target}` path value other than the token's project, is 403 with the required level in the message. Levels nest: Admin > Change > Observe.
+
+- **Observe**: `GET` of project, `/ci`, `/logs`, `/env` (keys), `/volumes[/{id}]`, `/networks`, `/caddy`, `/version`; `GET /projects` is Observe but filtered to the token's project (`principalOf` in `listProjects`).
+- **Change**: `PATCH /projects/{name}`, deploy and deploy/static (`authFlex`: global token or any `poofp_` token goes through `authz(levelChange)`, otherwise GitHub OIDC as before), rollback, refresh, pause, resume, snapshot, env set/unset, `env/copy-to/{target}` (both ends checked), managed volumes.
+- **Admin**: everything else (create/delete/clone project, caddy PUT/DELETE and snippets list, `/networks...`, redirects, wildcard certificates, `/config`, `/gc...`, `/logs/server`, `/update`, `/tokens...`). Spells only use the caddy and network endpoints, so they are Admin.
+- **PATCH field limits**: `adminOnlyPatchFields` (`domain`, `external`) are refused with 403 for non-Admin. Add future outside-the-project fields (e.g. a requires-approval flag) there.
+- **Volumes**: an explicit host path is Admin only (add and remove) and, for everyone, must be strictly inside `cfg.DataDir` after `filepath.Clean` (`pathInside`, 400 otherwise). Managed host paths are `<data_dir>/<project>/<container-path>` and may not climb out of the project directory. Symlinks are not resolved.
 
 ## Design principle: flags vs spells
 

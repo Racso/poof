@@ -25,14 +25,15 @@ MOUNT can be:
 
   /container/path
       Managed mount. Poof! will create and own the host directory at
-      /var/lib/poof/<project>/<container-path>.
+      <data_dir>/<project>/<container-path> (/var/lib/poof by default).
 
   /host/path:/container/path
-      Explicit mount. You control the host directory.
+      Explicit mount. You control the host directory, which must be strictly
+      inside the server data dir (admin token only).
 
 Examples:
   poof volume add myapp /app/data
-  poof volume add myapp /mnt/uploads:/app/uploads
+  poof volume add myapp /var/lib/poof/uploads:/app/uploads
 
 Changes take effect on the next deploy:
   poof deploy myapp`,
