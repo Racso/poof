@@ -372,7 +372,7 @@ poof deploy myapp   # redeploy to apply changes
 
 **Managed mounts** — only a container path is given. Poof! creates and owns the host directory at `/var/lib/poof/<project>/<container-path>`. When removing a managed volume, you will be asked whether to delete the host data (`--data-delete` / `--data-keep` to skip the prompt).
 
-**Explicit mounts** — `host/path:container/path` format. You control the host directory; Poof! never touches it. Only the global (admin) token may add or remove one, and the host path must be strictly inside the server's data directory (`/var/lib/poof`): `/`, the Docker socket, `..` escapes and the data directory itself are refused with a 400. Mounts that already exist are not re-checked.
+**Explicit mounts**: `host/path:container/path` format. You control the host directory; Poof! never touches it. Only the global (admin) token may add or remove one, and the host path must be strictly inside the server's data directory (`/var/lib/poof`): `/`, the Docker socket, `..` escapes and the data directory itself are refused with a 400. Mounts that already exist are not re-checked.
 
 ## Per-project tokens
 
