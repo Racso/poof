@@ -55,6 +55,12 @@ func (g *fakeGitHub) token(t *testing.T, repo, repoID string) string {
 // tokenRef is token with an explicit ref claim.
 func (g *fakeGitHub) tokenRef(t *testing.T, repo, repoID, ref string) string {
 	t.Helper()
+	return g.tokenSHA(t, repo, repoID, ref, "")
+}
+
+// tokenSHA is tokenRef with a commit (sha claim).
+func (g *fakeGitHub) tokenSHA(t *testing.T, repo, repoID, ref, sha string) string {
+	t.Helper()
 	header, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "gh"})
 	claims, _ := json.Marshal(map[string]interface{}{
 		"iss":           g.issuer,
@@ -63,6 +69,7 @@ func (g *fakeGitHub) tokenRef(t *testing.T, repo, repoID, ref string) string {
 		"repository":    repo,
 		"repository_id": repoID,
 		"ref":           ref,
+		"sha":           sha,
 		"run_id":        "1",
 		"actor":         "ci",
 	})

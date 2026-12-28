@@ -15,6 +15,7 @@ import (
 type VersionInfo struct {
 	DepID      int64
 	DeployedAt time.Time
+	Held       bool // waiting for a commit approval
 }
 
 // GCResult summarizes what static GC did for a project.
@@ -79,7 +80,17 @@ func GC(dataDir, project string, versions []VersionInfo, keep int, dryRun bool) 
 		}
 	}
 
-	// Prune extracted directories: remove all except current.
+	// Held versions (waiting for a commit approval) keep their directory as
+	// long as their tarball survives the retention above, so an approval can
+	// still publish them.
+	keepHeld := make(map[int64]bool)
+	for _, v := range versions {
+		if v.Held && !removeTarballs[v.DepID] {
+			keepHeld[v.DepID] = true
+		}
+	}
+
+	// Prune extracted directories: remove all except current and held.
 	entries, _ := os.ReadDir(versionsDir)
 	for _, e := range entries {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), "v") {
@@ -89,7 +100,7 @@ func GC(dataDir, project string, versions []VersionInfo, keep int, dryRun bool) 
 		if err != nil {
 			continue
 		}
-		if n == currentDep {
+		if n == currentDep || keepHeld[n] {
 			continue
 		}
 		dirPath := filepath.Join(versionsDir, e.Name())

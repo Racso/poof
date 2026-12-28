@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,8 @@ import (
 // ContainerManager abstracts Docker container operations.
 type ContainerManager interface {
 	Deploy(cfg ContainerDeployConfig) error
+	Pull(image, user, token string) error
+	ImageExists(image string) bool
 	Stop(projectName string) error
 	Suspend(projectName string) error
 	Start(projectName string) error
@@ -65,6 +68,7 @@ type ContainerDeployConfig struct {
 	RegistryToken string
 	CreateOnly    bool
 	ExtraFlags    []string
+	NoPull        bool
 }
 
 // SnapshotResult mirrors docker.SnapshotResult for the interface boundary.
@@ -77,11 +81,14 @@ type SnapshotResult struct {
 type StaticVersion struct {
 	DepID      int64
 	DeployedAt time.Time
+	Held       bool // waiting for a commit approval: its directory is kept while its tarball is
 }
 
 // StaticDeployer abstracts static site deployment operations.
 type StaticDeployer interface {
 	Deploy(dataDir, project string, depID int64, tarball io.Reader) error
+	// Stage stores and extracts a version without making it current.
+	Stage(dataDir, project string, depID int64, tarball io.Reader) error
 	Rollback(dataDir, project string, depID int64) error
 	IsDeployed(dataDir, project string) bool
 	HasVersion(dataDir, project string, depID int64) bool
@@ -119,6 +126,8 @@ type Server struct {
 	gcSweep func()
 	// oidc verifies GitHub Actions tokens on the deploy endpoints. See oidc.go.
 	oidc *oidcVerifier
+	// clock is time.Now unless a test replaces it (approval expiry).
+	clock func() time.Time
 }
 
 // SetOIDCEndpoints points the verifier at another issuer and JWKS. Tests use
@@ -166,6 +175,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /projects/{name}/deploy", s.authFlex(s.deployProject))
 	mux.HandleFunc("POST /projects/{name}/deploy/static", s.authFlex(s.deployStaticProject))
 	mux.HandleFunc("POST /projects/{name}/rollback", s.authz(levelChange, s.rollbackProject))
+	mux.HandleFunc("POST /projects/{name}/approve", s.authz(levelChange, s.approveCommit))
 	mux.HandleFunc("POST /projects/{name}/refresh", s.authz(levelChange, s.refreshProject))
 	mux.HandleFunc("GET /projects/{name}/ci", s.authz(levelObserve, s.getProjectCI))
 
@@ -362,11 +372,13 @@ func (s *Server) authFlex(next http.HandlerFunc) http.HandlerFunc {
 			jsonError(w, "unauthorized: send the API token, a project token or a GitHub Actions OIDC token (per-repo POOF_TOKEN secrets were retired in v0.42)", http.StatusUnauthorized)
 			return
 		}
-		if err := s.authorizeOIDC(token, p); err != nil {
+		claims, err := s.authorizeOIDC(token, p)
+		if err != nil {
 			jsonError(w, "unauthorized: "+err.Error(), http.StatusUnauthorized)
 			return
 		}
-		next(w, r)
+		// The handler needs the commit to apply the approval gate.
+		next(w, r.WithContext(context.WithValue(r.Context(), oidcCommitKey{}, strings.ToLower(claims.SHA))))
 	}
 }
 
@@ -374,13 +386,13 @@ func (s *Server) authFlex(next http.HandlerFunc) http.HandlerFunc {
 // this server and was issued to p's repository. The repository id is pinned
 // on first sight: a repo deleted and recreated under the same name (by
 // someone who gained the name) does not inherit the project.
-func (s *Server) authorizeOIDC(token string, p *store.Project) error {
+func (s *Server) authorizeOIDC(token string, p *store.Project) (*oidcClaims, error) {
 	claims, err := s.oidc.Verify(token, s.cfg.PublicURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !strings.EqualFold(claims.Repository, p.Repo) {
-		return fmt.Errorf("token is for repository %s, project deploys from %s", claims.Repository, p.Repo)
+		return nil, fmt.Errorf("token is for repository %s, project deploys from %s", claims.Repository, p.Repo)
 	}
 	// Only the configured branch deploys. Without this, any workflow pushed to
 	// any branch of the repository could deploy. The workflow file is not
@@ -391,20 +403,20 @@ func (s *Server) authorizeOIDC(token string, p *store.Project) error {
 		branch = defaults.Branch
 	}
 	if want := "refs/heads/" + branch; claims.Ref != want {
-		return fmt.Errorf("token is for ref %q, project deploys only from %s", claims.Ref, want)
+		return nil, fmt.Errorf("token is for ref %q, project deploys only from %s", claims.Ref, want)
 	}
 	pinKey := "oidc-repository-id:" + strings.ToLower(p.Repo)
 	pinned, _ := s.store.GetSetting(pinKey)
 	switch {
 	case pinned == "" && claims.RepositoryID != "":
 		if err := s.store.SetSetting(pinKey, claims.RepositoryID); err != nil {
-			return fmt.Errorf("pin repository id: %w", err)
+			return nil, fmt.Errorf("pin repository id: %w", err)
 		}
 	case pinned != "" && pinned != claims.RepositoryID:
-		return fmt.Errorf("repository id %s does not match the one first seen for %s", claims.RepositoryID, p.Repo)
+		return nil, fmt.Errorf("repository id %s does not match the one first seen for %s", claims.RepositoryID, p.Repo)
 	}
 	log.Printf("oidc deploy for %s: repo %s run %s by %s (%s)", p.Name, claims.Repository, claims.RunID, claims.Actor, claims.SHA)
-	return nil
+	return claims, nil
 }
 
 func (s *Server) validGlobalToken(r *http.Request) bool {

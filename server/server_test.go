@@ -44,6 +44,8 @@ type mockContainerManager struct {
 	existing        map[string]bool
 	containerNets   map[string][]string
 	selfName        string
+	pullCalls       []server.ContainerDeployConfig // Image/RegistryUser/RegistryToken only
+	images          map[string]bool                // ImageExists answers; nil means every image exists
 }
 
 type mockNetLink struct {
@@ -60,6 +62,18 @@ type mockGCCall struct {
 func (m *mockContainerManager) Deploy(cfg server.ContainerDeployConfig) error {
 	m.deployCalls = append(m.deployCalls, cfg)
 	return nil
+}
+
+func (m *mockContainerManager) Pull(image, user, token string) error {
+	m.pullCalls = append(m.pullCalls, server.ContainerDeployConfig{Image: image, RegistryUser: user, RegistryToken: token})
+	return nil
+}
+
+func (m *mockContainerManager) ImageExists(image string) bool {
+	if m.images == nil {
+		return true
+	}
+	return m.images[image]
 }
 
 func (m *mockContainerManager) Stop(name string) error {
@@ -189,6 +203,7 @@ func (m *mockContainerManager) Logs(name string, lines int) (string, error) {
 type mockStaticDeployer struct {
 	deployCalls   []mockStaticDeployCall
 	rollbackCalls []mockStaticRollbackCall
+	stageCalls    []mockStaticDeployCall
 	removeCalls   []string
 	deployed      map[string]bool
 	gcCalls       []mockStaticGCCall
@@ -214,6 +229,11 @@ type mockStaticRollbackCall struct {
 
 func (m *mockStaticDeployer) Deploy(dataDir, project string, depID int64, _ io.Reader) error {
 	m.deployCalls = append(m.deployCalls, mockStaticDeployCall{dataDir, project, depID})
+	return nil
+}
+
+func (m *mockStaticDeployer) Stage(dataDir, project string, depID int64, _ io.Reader) error {
+	m.stageCalls = append(m.stageCalls, mockStaticDeployCall{dataDir, project, depID})
 	return nil
 }
 

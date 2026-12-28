@@ -75,6 +75,9 @@ var statusCmd = &cobra.Command{
 		fmt.Printf("spa:     %s\n", yesNo(p["static"] == "spa"))
 		fmt.Printf("build:   %s\n", yesNo(p["build"] == true))
 		fmt.Printf("ci:      %s\n", ciDescription(p))
+		if p["requires_approval"] == true {
+			fmt.Printf("approve: required (workflow deploys wait for `poof approve`)\n")
+		}
 
 		hasCaddy, _ := result["has_caddy_snippet"].(bool)
 		if hasCaddy {

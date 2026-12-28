@@ -25,6 +25,7 @@ type DeployConfig struct {
 	RegistryUser  string   // optional: login before pull
 	RegistryToken string   // optional: login before pull
 	CreateOnly    bool     // create the container without starting it (paused project)
+	NoPull        bool     // use the image already on disk (a held build released by an approval)
 	ExtraFlags    []string // operator's flags from the project's flags file, already checked by ParseFlags
 }
 
@@ -75,6 +76,21 @@ func pull(image, user, token string) (string, error) {
 		return "", fmt.Errorf("docker pull failed: %s", strings.TrimSpace(string(out)))
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// Pull fetches image with optional registry credentials without touching any
+// container. Used to hold a build that waits for a commit approval.
+func Pull(image, user, token string) error {
+	out, err := pull(image, user, token)
+	if err == nil && out != "" {
+		log.Printf("pull %s: %s", image, out)
+	}
+	return err
+}
+
+// ImageExists reports whether image is on disk.
+func ImageExists(image string) bool {
+	return exec.Command("docker", "image", "inspect", image).Run() == nil
 }
 
 // PullSelf pulls the given image with optional registry credentials and
@@ -193,12 +209,14 @@ func Deploy(cfg DeployConfig) error {
 	if cfg.Network == "" {
 		return fmt.Errorf("deploy %s: no network specified", cfg.Name)
 	}
-	pullOut, err := pull(cfg.Image, cfg.RegistryUser, cfg.RegistryToken)
-	if err != nil {
-		return err
-	}
-	if pullOut != "" {
-		log.Printf("deploy %s: pull output: %s", cfg.Name, pullOut)
+	if !cfg.NoPull {
+		pullOut, err := pull(cfg.Image, cfg.RegistryUser, cfg.RegistryToken)
+		if err != nil {
+			return err
+		}
+		if pullOut != "" {
+			log.Printf("deploy %s: pull output: %s", cfg.Name, pullOut)
+		}
 	}
 
 	containerName := containerFor(cfg.Name)

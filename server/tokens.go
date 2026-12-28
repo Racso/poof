@@ -118,7 +118,7 @@ func (s *Server) authz(min level, next http.HandlerFunc) http.HandlerFunc {
 // outside the project, so a Change token may not set them. Extend this list
 // when a new field has effects beyond the project (e.g. a future approval
 // flag).
-var adminOnlyPatchFields = []string{"domain", "external"}
+var adminOnlyPatchFields = []string{"domain", "external", "requires_approval"}
 
 // forbiddenPatchFields returns the admin-only fields present in a patch.
 func forbiddenPatchFields(patch map[string]interface{}) []string {

@@ -404,6 +404,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 	ciChanged, ciModeChanged := false, false
 	repoChanged, branchChanged, folderChanged, staticChanged, buildChanged := false, false, false, false, false
 	domainChanged := false
+	var approvalChange *bool
 
 	for key, val := range patch {
 		switch key {
@@ -458,6 +459,13 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 				ciChanged = v != p.CI
 				p.CI = v
 			}
+		case "requires_approval":
+			v, ok := val.(bool)
+			if !ok {
+				jsonError(w, "requires_approval must be true or false", http.StatusBadRequest)
+				return
+			}
+			approvalChange = &v
 		case "ci_mode":
 			if v, ok := val.(string); ok && v != "" {
 				if v != store.CIModeManaged && v != store.CIModeCallable {
@@ -496,6 +504,18 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		s.static.Remove(s.cfg.DataDir, name)
 	}
 
+	if approvalChange != nil && *approvalChange != p.RequiresApproval {
+		if p.IsExternal() {
+			jsonError(w, "an external project has no deploys to approve", http.StatusBadRequest)
+			return
+		}
+		if err := s.store.SetProjectRequiresApproval(p.Name, *approvalChange); err != nil {
+			jsonError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		p.RequiresApproval = *approvalChange
+		log.Printf("project %s: requires_approval=%v", p.Name, p.RequiresApproval)
+	}
 	if err := s.store.UpdateProject(*p); err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -779,7 +799,20 @@ func (s *Server) deployProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.runDeploy(w, p, req.Image, r.Header.Get(RegistryTokenHeader))
+	pullToken := r.Header.Get(RegistryTokenHeader)
+	if sha, ok := oidcCommitOf(r); ok && p.RequiresApproval {
+		approved, err := s.consumeApproval(w, p, sha)
+		if err != nil {
+			return
+		}
+		if !approved {
+			s.holdImage(w, p, req.Image, pullToken, sha)
+			return
+		}
+		s.runDeployOpts(w, p, req.Image, pullToken, sha, false)
+		return
+	}
+	s.runDeploy(w, p, req.Image, pullToken)
 }
 
 // RegistryTokenHeader carries the calling job's own GITHUB_TOKEN on a deploy
@@ -872,7 +905,19 @@ func (s *Server) deployStaticProject(w http.ResponseWriter, r *http.Request) {
 	s.gate.enterDeploy()
 	defer s.gate.leaveDeploy()
 
-	depID, _ := s.store.RecordDeployment(name, "static", "running")
+	sha, viaWorkflow := oidcCommitOf(r)
+	if viaWorkflow && p.RequiresApproval {
+		approved, err := s.consumeApproval(w, p, sha)
+		if err != nil {
+			return
+		}
+		if !approved {
+			s.holdStatic(w, p, r.Body, sha)
+			return
+		}
+	}
+
+	depID, _ := s.store.RecordDeploymentCommit(name, "static", "running", sha)
 
 	if err := s.static.Deploy(s.cfg.DataDir, name, depID, r.Body); err != nil {
 		s.store.UpdateDeploymentStatus(depID, "failed")
@@ -1098,6 +1143,13 @@ func (s *Server) containerFlags(project string) ([]string, error) {
 }
 
 func (s *Server) runDeploy(w http.ResponseWriter, p *store.Project, image, pullToken string) {
+	s.runDeployOpts(w, p, image, pullToken, "", false)
+}
+
+// runDeployOpts is runDeploy with the commit the build came from (recorded on
+// the deployment row) and noPull, which deploys the image already on disk: a
+// held build released by an approval, whose job token is long gone.
+func (s *Server) runDeployOpts(w http.ResponseWriter, p *store.Project, image, pullToken, sha string, noPull bool) {
 	envVars, err := s.store.GetEnvVars(p.Name)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -1156,7 +1208,7 @@ func (s *Server) runDeploy(w http.ResponseWriter, p *store.Project, image, pullT
 	defer s.gate.leaveDeploy()
 
 	log.Printf("deploy started: %s → %s", p.Name, image)
-	depID, _ := s.store.RecordDeployment(p.Name, image, "running")
+	depID, _ := s.store.RecordDeploymentCommit(p.Name, image, "running", sha)
 
 	// While paused, the new container is created but not started: the fix is
 	// applied offline and resume brings it up. Its deployment row stays
@@ -1176,6 +1228,7 @@ func (s *Server) runDeploy(w http.ResponseWriter, p *store.Project, image, pullT
 		RegistryToken: pullToken,
 		CreateOnly:    p.Paused,
 		ExtraFlags:    extraFlags,
+		NoPull:        noPull,
 	})
 
 	if err != nil {

@@ -89,6 +89,18 @@ ci) updates the workflow file in the repository too; see 'poof ci --help'.`,
 			}
 		}
 
+		if cmd.Flags().Changed("requires-approval") {
+			v, _ := cmd.Flags().GetString("requires-approval")
+			switch v {
+			case "yes":
+				payload["requires_approval"] = true
+			case "no":
+				payload["requires_approval"] = false
+			default:
+				fatal("--requires-approval must be yes or no")
+			}
+		}
+
 		if len(payload) == 0 {
 			fatal("no fields to update — pass at least one flag")
 		}
@@ -132,5 +144,6 @@ func init() {
 	configureCmd.Flags().Bool("no-spa", false, "disable SPA mode (revert to plain static)")
 	configureCmd.Flags().Bool("build", false, "use Dockerfile to build static files")
 	configureCmd.Flags().Bool("no-build", false, "disable Dockerfile build for static files")
+	configureCmd.Flags().String("requires-approval", "", "yes: a workflow deploy goes live only for a commit approved with `poof approve` (admin token only); no: every push deploys")
 	configureCmd.Flags().String("ci", "", "CI workflow setup: yes (push-triggered), no, or callable (reusable workflow)")
 }

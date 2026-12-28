@@ -14,6 +14,15 @@ import (
 // directory, and atomically swaps the "current" symlink to point to it.
 // Old version cleanup is handled by GC, not here.
 func Deploy(dataDir, project string, depID int64, tarball io.Reader) error {
+	if err := Stage(dataDir, project, depID, tarball); err != nil {
+		return err
+	}
+	return Rollback(dataDir, project, depID)
+}
+
+// Stage saves and extracts a version without making it current: a build held
+// until its commit is approved. Rollback(depID) publishes it.
+func Stage(dataDir, project string, depID int64, tarball io.Reader) error {
 	base := projectDir(dataDir, project)
 	versionsDir := filepath.Join(base, "versions")
 	if err := os.MkdirAll(versionsDir, 0755); err != nil {
@@ -56,18 +65,6 @@ func Deploy(dataDir, project string, depID int64, tarball io.Reader) error {
 	if err := os.Rename(tmp, versionDir); err != nil {
 		_ = os.RemoveAll(tmp)
 		return fmt.Errorf("rename to version dir: %w", err)
-	}
-
-	// Atomically swap the "current" symlink.
-	currentLink := filepath.Join(base, "current")
-	newLink := currentLink + ".new"
-	_ = os.Remove(newLink)
-	if err := os.Symlink(versionDir, newLink); err != nil {
-		return fmt.Errorf("create new symlink: %w", err)
-	}
-	if err := os.Rename(newLink, currentLink); err != nil {
-		_ = os.Remove(newLink)
-		return fmt.Errorf("swap symlink: %w", err)
 	}
 
 	return nil

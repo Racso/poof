@@ -374,6 +374,22 @@ poof deploy myapp   # redeploy to apply changes
 
 **Explicit mounts**: `host/path:container/path` format. You control the host directory; Poof! never touches it. Only the global (admin) token may add or remove one, and the host path must be strictly inside the server's data directory (`/var/lib/poof`): `/`, the Docker socket, `..` escapes and the data directory itself are refused with a 400. Mounts that already exist are not re-checked.
 
+## Commit approvals
+
+For projects where nothing should go live without a person saying so:
+
+```bash
+poof configure myapp --requires-approval yes   # admin token only
+poof approve myapp <full-commit-sha>           # change token or admin
+```
+
+With the gate on, a deploy that arrives from the workflow (GitHub OIDC) goes live only if its commit has an approval. The commit is read from GitHub's identity token, not from the request. An approval is single use and expires after one hour. Either order works:
+
+- **Approve first:** the build deploys the moment the workflow reports in.
+- **Build first:** the server pulls the image (or stores the static upload) with the job's own token, runs nothing, and records the deployment as `held` (the workflow's deploy call gets a `202`). `poof approve` then deploys that held build at once, from disk.
+
+If the held build was garbage-collected before the approval, `poof approve` says so: re-run the workflow for that commit, and the approval (still valid for the hour) deploys it. Held builds that are never approved are removed by the normal garbage collection. Deploys made with a token (`poof deploy`, `poof rollback`) are not gated: the token level is the control there.
+
 ## Per-project tokens
 
 The global API token can do everything. For a teammate, a script or an agent that should only touch one project, create a project token:

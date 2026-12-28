@@ -355,8 +355,8 @@ func (s *Server) runStaticGC(project string, keep int, dryRun bool) (GCResult, e
 	}
 	var versions []StaticVersion
 	for _, d := range deps {
-		if d.Status == "success" {
-			versions = append(versions, StaticVersion{DepID: d.ID, DeployedAt: d.DeployedAt})
+		if d.Status == "success" || d.Status == "held" {
+			versions = append(versions, StaticVersion{DepID: d.ID, DeployedAt: d.DeployedAt, Held: d.Status == "held"})
 		}
 	}
 	return s.static.GC(s.cfg.DataDir, project, versions, keep, dryRun)

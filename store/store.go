@@ -28,21 +28,24 @@ const (
 )
 
 type Project struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Domain    string    `json:"domain"`
-	Image     string    `json:"image"`
-	Repo      string    `json:"repo"`
-	Branch    string    `json:"branch"`
-	Port      int       `json:"port"`
-	Folder    string    `json:"folder"`
-	Static    string    `json:"static"`
-	Build     bool      `json:"build"`
-	CI        bool      `json:"ci"`
-	CIMode    string    `json:"ci_mode"`
-	Paused    bool      `json:"paused"`
-	External  string    `json:"external"`
-	CreatedAt time.Time `json:"created_at"`
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Domain   string `json:"domain"`
+	Image    string `json:"image"`
+	Repo     string `json:"repo"`
+	Branch   string `json:"branch"`
+	Port     int    `json:"port"`
+	Folder   string `json:"folder"`
+	Static   string `json:"static"`
+	Build    bool   `json:"build"`
+	CI       bool   `json:"ci"`
+	CIMode   string `json:"ci_mode"`
+	Paused   bool   `json:"paused"`
+	External string `json:"external"`
+	// RequiresApproval gates workflow (OIDC) deploys on a commit approval
+	// (card #1151 item 1). Set only through SetProjectRequiresApproval.
+	RequiresApproval bool      `json:"requires_approval"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // IsExternal reports whether this project routes to a container Poof does not
@@ -280,6 +283,21 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("project-id migration: %w", err)
 	}
 
+	// Commit approvals (card #1151 item 1). After the structural migration,
+	// which rebuilds both tables without these columns.
+	s.db.Exec(`ALTER TABLE projects ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0`)
+	s.db.Exec(`ALTER TABLE deployments ADD COLUMN commit_sha TEXT NOT NULL DEFAULT ''`)
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS commit_approvals (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		project    TEXT NOT NULL,
+		commit_sha TEXT NOT NULL,
+		created_at DATETIME NOT NULL,
+		expires_at DATETIME NOT NULL,
+		used_at    DATETIME
+	)`); err != nil {
+		return fmt.Errorf("create commit_approvals: %w", err)
+	}
+
 	_, err = s.db.Exec(`PRAGMA foreign_keys = ON`)
 	return err
 }
@@ -440,9 +458,9 @@ func (s *Store) CreateProject(p Project) error {
 func (s *Store) GetProject(name string) (*Project, error) {
 	p := &Project{}
 	err := s.db.QueryRow(
-		`SELECT id, name, domain, image, repo, branch, port, folder, static, build, ci, ci_mode, paused, external, created_at
+		`SELECT id, name, domain, image, repo, branch, port, folder, static, build, ci, ci_mode, paused, external, requires_approval, created_at
 		 FROM projects WHERE name = ?`, name,
-	).Scan(&p.ID, &p.Name, &p.Domain, &p.Image, &p.Repo, &p.Branch, &p.Port, &p.Folder, &p.Static, &p.Build, &p.CI, &p.CIMode, &p.Paused, &p.External, &p.CreatedAt)
+	).Scan(&p.ID, &p.Name, &p.Domain, &p.Image, &p.Repo, &p.Branch, &p.Port, &p.Folder, &p.Static, &p.Build, &p.CI, &p.CIMode, &p.Paused, &p.External, &p.RequiresApproval, &p.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -454,7 +472,7 @@ func (s *Store) GetProject(name string) (*Project, error) {
 
 func (s *Store) ListProjects() ([]Project, error) {
 	rows, err := s.db.Query(
-		`SELECT id, name, domain, image, repo, branch, port, folder, static, build, ci, ci_mode, paused, external, created_at
+		`SELECT id, name, domain, image, repo, branch, port, folder, static, build, ci, ci_mode, paused, external, requires_approval, created_at
 		 FROM projects ORDER BY name`,
 	)
 	if err != nil {
@@ -465,7 +483,7 @@ func (s *Store) ListProjects() ([]Project, error) {
 	var projects []Project
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.Domain, &p.Image, &p.Repo, &p.Branch, &p.Port, &p.Folder, &p.Static, &p.Build, &p.CI, &p.CIMode, &p.Paused, &p.External, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Domain, &p.Image, &p.Repo, &p.Branch, &p.Port, &p.Folder, &p.Static, &p.Build, &p.CI, &p.CIMode, &p.Paused, &p.External, &p.RequiresApproval, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		projects = append(projects, p)
@@ -511,8 +529,11 @@ func (s *Store) SetProjectPaused(name string, paused bool) error {
 }
 
 func (s *Store) DeleteProject(name string) error {
-	// Tokens are scoped to the project and die with it.
+	// Tokens and approvals are scoped to the project and die with it.
 	if _, err := s.db.Exec(`DELETE FROM api_tokens WHERE project = ?`, name); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM commit_approvals WHERE project = ?`, name); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM projects WHERE name = ?`, name)
@@ -550,7 +571,7 @@ func (s *Store) LastDeployment(project string) (*Deployment, error) {
 		`SELECT d.id, d.project_id, p.name, d.image, d.status, d.deployed_at
 		 FROM deployments d
 		 JOIN projects p ON d.project_id = p.id
-		 WHERE p.name = ?
+		 WHERE p.name = ? AND d.status NOT IN ('held', 'released')
 		 ORDER BY d.id DESC LIMIT 1`, project,
 	).Scan(&d.ID, &d.ProjectID, &d.Project, &d.Image, &d.Status, &d.DeployedAt)
 	if err == sql.ErrNoRows {

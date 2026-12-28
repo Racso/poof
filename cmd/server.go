@@ -74,8 +74,11 @@ func (dockerAdapter) Deploy(cfg server.ContainerDeployConfig) error {
 		RegistryToken: cfg.RegistryToken,
 		CreateOnly:    cfg.CreateOnly,
 		ExtraFlags:    cfg.ExtraFlags,
+		NoPull:        cfg.NoPull,
 	})
 }
+func (dockerAdapter) Pull(image, user, token string) error { return docker.Pull(image, user, token) }
+func (dockerAdapter) ImageExists(image string) bool        { return docker.ImageExists(image) }
 func (dockerAdapter) EnsureNetwork(name string, internal bool) error {
 	return docker.EnsureNetwork(name, internal)
 }
@@ -128,6 +131,9 @@ type staticAdapter struct{}
 func (staticAdapter) Deploy(dataDir, project string, depID int64, tarball io.Reader) error {
 	return static.Deploy(dataDir, project, depID, tarball)
 }
+func (staticAdapter) Stage(dataDir, project string, depID int64, tarball io.Reader) error {
+	return static.Stage(dataDir, project, depID, tarball)
+}
 func (staticAdapter) Rollback(dataDir, project string, depID int64) error {
 	return static.Rollback(dataDir, project, depID)
 }
@@ -141,7 +147,7 @@ func (staticAdapter) Remove(dataDir, project string) { static.Remove(dataDir, pr
 func (staticAdapter) GC(dataDir, project string, versions []server.StaticVersion, keep int, dryRun bool) (server.GCResult, error) {
 	sv := make([]static.VersionInfo, len(versions))
 	for i, v := range versions {
-		sv[i] = static.VersionInfo{DepID: v.DepID, DeployedAt: v.DeployedAt}
+		sv[i] = static.VersionInfo{DepID: v.DepID, DeployedAt: v.DeployedAt, Held: v.Held}
 	}
 	r, err := static.GC(dataDir, project, sv, keep, dryRun)
 	return server.GCResult{Project: r.Project, Removed: r.Removed, Kept: r.Kept, Failed: r.Failed}, err
