@@ -132,6 +132,9 @@ func describeToken() string {
 	if inFile {
 		return "(in poof.toml, in the clear: 'poof config set token <token>' moves it into the encrypted file)"
 	}
+	if cfg.IsLocal() && config.LocalServerToken() != "" {
+		return "(from the server config, " + config.LocalServerTokenPath() + ")"
+	}
 	return "(not set)"
 }
 

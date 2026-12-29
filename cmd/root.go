@@ -168,6 +168,11 @@ func resolveToken() (token, source string) {
 		}
 		return cfg.Token, "poof.toml"
 	}
+	if cfg.IsLocal() {
+		if tok := config.LocalServerToken(); tok != "" {
+			return tok, "server config"
+		}
+	}
 	return "", ""
 }
 

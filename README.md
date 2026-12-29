@@ -94,6 +94,8 @@ server = "https://poof.yourdomain.com"
 
 The API token is not in that file: `poof config set token <token>` (or `-` to read it from stdin) stores it, per profile, in the encrypted `credentials.json` next to it (see *Client credentials*), and `$POOF_TOKEN` overrides it for a single run. A `token = "…"` still in `poof.toml` from older versions keeps working, with a note on the terminal; the next `poof config set token` moves it and deletes the clear-text copy.
 
+**On the server machine** (including inside the Poof! container, `docker exec poof poof …`) the CLI needs no client config: when no server is configured and `/etc/poof/poof.toml` exists, it uses `server = "local"` (`http://localhost:9000`), and with no token stored it reads the global token from that file. This survives `poof update server`, which replaces the container and loses anything stored inside it. A client config, `$POOF_SERVER` or `$POOF_TOKEN` still wins when set.
+
 ### Profiles
 
 Named profiles let you switch between multiple Poof! servers:

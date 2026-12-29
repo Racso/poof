@@ -101,10 +101,32 @@ func ServerConfigPath() string {
 	if v := os.Getenv("POOF_CONFIG"); v != "" {
 		return v
 	}
-	if _, err := os.Stat("/etc/poof/poof.toml"); err == nil {
-		return "/etc/poof/poof.toml"
+	if _, err := os.Stat(serverConfigFile); err == nil {
+		return serverConfigFile
 	}
 	return ""
+}
+
+// serverConfigFile is where the server's own config lives on a Poof! host. A
+// variable so tests can point it elsewhere.
+var serverConfigFile = "/etc/poof/poof.toml"
+
+// LocalServerToken returns the global API token from the server's own config
+// file, or "" when the file is missing, unreadable or has no token. A CLI on the
+// server machine (server = "local") falls back to it, so `docker exec poof poof
+// ...` keeps working after `poof update server` replaces the container: the
+// server file is mounted, the client config inside the container is not.
+func LocalServerToken() string {
+	var sc ServerConfig
+	if _, err := toml.DecodeFile(serverConfigFile, &sc); err != nil {
+		return ""
+	}
+	return sc.Token
+}
+
+// LocalServerTokenPath is the file LocalServerToken reads, for messages.
+func LocalServerTokenPath() string {
+	return serverConfigFile
 }
 
 // --- Client config ---
@@ -170,6 +192,14 @@ func LoadClient(profile string, profileEnv bool) (*ClientConfig, error) {
 	}
 	if v := os.Getenv("POOF_TOKEN"); v != "" {
 		cfg.Token = v
+	}
+	// No server configured on a machine that has a server config file: this
+	// machine is the server. Only for the default profile; a named profile
+	// names its own server.
+	if cfg.Server == "" && profile == "" {
+		if _, err := os.Stat(serverConfigFile); err == nil {
+			cfg.Server = ServerLocal
+		}
 	}
 	return cfg, nil
 }
